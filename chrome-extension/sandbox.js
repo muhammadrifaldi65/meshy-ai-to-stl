@@ -274,23 +274,163 @@ function glbToObj(buffer) {
   return new TextEncoder().encode(`${lines.join("\n")}\n`).buffer;
 }
 
-async function convert(buffer, format) {
+function readGlbJson(buffer) {
+  if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 20) {
+    throw new Error("The decoder did not return a valid GLB.");
+  }
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  if (new TextDecoder().decode(bytes.slice(0, 4)) !== "glTF" || view.getUint32(4, true) !== 2) {
+    throw new Error("The decoder did not return a valid GLB.");
+  }
+
+  let offset = 12;
+  while (offset + 8 <= bytes.length) {
+    const length = view.getUint32(offset, true);
+    const type = new TextDecoder().decode(bytes.slice(offset + 4, offset + 8));
+    if (type === "JSON") {
+      const chunk = bytes.slice(offset + 8, offset + 8 + length);
+      return JSON.parse(new TextDecoder().decode(chunk).trim());
+    }
+    offset += 8 + length;
+  }
+  throw new Error("GLB is missing JSON chunk.");
+}
+
+function isRawGlb(buffer) {
+  if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 12) return false;
+  const bytes = new Uint8Array(buffer, 0, 4);
+  const view = new DataView(buffer);
+  return (
+    bytes[0] === 0x67 &&
+    bytes[1] === 0x6c &&
+    bytes[2] === 0x54 &&
+    bytes[3] === 0x46 &&
+    view.getUint32(4, true) === 2
+  );
+}
+
+function inspectGlbBuffer(buffer) {
+  const json = readGlbJson(buffer);
+  const skins = Array.isArray(json.skins) ? json.skins : [];
+  const jointSet = new Set();
+
+  for (const skin of skins) {
+    if (Array.isArray(skin?.joints)) {
+      for (const jointIndex of skin.joints) {
+        if (jointIndex !== undefined && jointIndex !== null) {
+          jointSet.add(jointIndex);
+        }
+      }
+    }
+  }
+
+  const nodes = Array.isArray(json.nodes) ? json.nodes : [];
+  const hasSkinnedNode = nodes.some((node) => node?.skin !== undefined);
+  const boneNameRegex = /(?:armature|skeleton|hips|pelvis|spine|mixamorig|bone|joint|rig)/i;
+  let boneNodeCount = 0;
+  for (const node of nodes) {
+    if (typeof node?.name === "string" && boneNameRegex.test(node.name)) {
+      boneNodeCount++;
+    }
+  }
+
+  const meshes = Array.isArray(json.meshes) ? json.meshes : [];
+  const hasSkinAttributes = meshes.some((mesh) =>
+    (Array.isArray(mesh?.primitives) ? mesh.primitives : []).some((prim) => {
+      const attrs = prim?.attributes;
+      if (!attrs) return false;
+      const hasJoints = attrs.JOINTS_0 !== undefined || attrs.JOINTS_1 !== undefined;
+      const hasWeights = attrs.WEIGHTS_0 !== undefined || attrs.WEIGHTS_1 !== undefined;
+      return hasJoints && hasWeights;
+    })
+  );
+
+  const rawJointCount = jointSet.size;
+  const animationCount = Array.isArray(json.animations) ? json.animations.length : 0;
+  const hasSkinRig = skins.length > 0 || rawJointCount > 0 || hasSkinnedNode || hasSkinAttributes;
+  const armatureOnly = !hasSkinRig && animationCount > 0 && boneNodeCount >= 3;
+  const rigged = hasSkinRig || armatureOnly;
+  const jointCount = rawJointCount || (armatureOnly ? boneNodeCount : 0);
+  const hasTextures =
+    (Array.isArray(json.textures) && json.textures.length > 0) ||
+    (Array.isArray(json.images) && json.images.length > 0);
+
+  return {
+    rigged,
+    armatureOnly,
+    skinCount: skins.length,
+    jointCount,
+    animationCount,
+    hasTextures,
+  };
+}
+
+async function decodeMeshyToGlb(buffer) {
+  if (isRawGlb(buffer)) {
+    return buffer;
+  }
   const mod = await getMeshyModule();
   const result = mod.processMeshyFile(new Uint8Array(buffer));
   if (!result?.success) throw new Error(result?.error || "Failed to decode .meshy.");
-  const glb = result.data instanceof Uint8Array ? result.data.buffer.slice(result.data.byteOffset, result.data.byteOffset + result.data.byteLength) : result.data;
-  if (format === "glb") return glb;
-  if (format === "obj") return glbToObj(glb);
-  if (format === "stl") return glbToBinaryStl(glb);
-  throw new Error(`Unsupported output format: ${format}`);
+  return result.data instanceof Uint8Array
+    ? result.data.buffer.slice(result.data.byteOffset, result.data.byteOffset + result.data.byteLength)
+    : result.data;
+}
+
+async function inspect(buffer) {
+  const glb = await decodeMeshyToGlb(buffer);
+  return inspectGlbBuffer(glb);
+}
+
+async function convert(buffer, format) {
+  const glb = await decodeMeshyToGlb(buffer);
+  let info = null;
+  try {
+    info = inspectGlbBuffer(glb);
+  } catch {
+    info = null;
+  }
+
+  let output;
+  if (format === "glb") output = glb;
+  else if (format === "obj") output = glbToObj(glb);
+  else if (format === "stl") output = glbToBinaryStl(glb);
+  else throw new Error(`Unsupported output format: ${format}`);
+
+  return { output, info };
 }
 
 window.addEventListener("message", async (event) => {
-  if (event.data?.type !== "convert") return;
-  try {
-    const output = await convert(event.data.buffer, event.data.format);
-    event.source.postMessage({ id: event.data.id, ok: true, output }, event.origin, [output]);
-  } catch (error) {
-    event.source.postMessage({ id: event.data.id, ok: false, error: error.message }, event.origin);
+  const targetOrigin = event.origin && event.origin !== "null" ? event.origin : "*";
+
+  if (event.data?.type === "ping") {
+    event.source?.postMessage({ type: "sandbox-ready" }, targetOrigin);
+    return;
+  }
+
+  if (event.data?.type === "inspect") {
+    try {
+      const info = await inspect(event.data.buffer);
+      event.source?.postMessage({ id: event.data.id, ok: true, info }, targetOrigin);
+    } catch (error) {
+      event.source?.postMessage({ id: event.data.id, ok: false, error: error.message }, targetOrigin);
+    }
+    return;
+  }
+
+  if (event.data?.type === "convert") {
+    try {
+      const { output, info } = await convert(event.data.buffer, event.data.format);
+      event.source?.postMessage({ id: event.data.id, ok: true, output, info }, targetOrigin, [output]);
+    } catch (error) {
+      event.source?.postMessage({ id: event.data.id, ok: false, error: error.message }, targetOrigin);
+    }
   }
 });
+
+try {
+  window.parent?.postMessage({ type: "sandbox-ready" }, "*");
+} catch {
+  // Ignore if not embedded in an iframe.
+}

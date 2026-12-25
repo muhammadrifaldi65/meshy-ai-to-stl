@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="id">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,16 +10,40 @@
     <main>
       <header>
         <h1>Meshy To STL</h1>
-        <button id="scan" type="button" title="Refresh current tab scan">Refresh</button>
+        <button id="scan" type="button" title="Pindai ulang tab saat ini">Refresh</button>
       </header>
 
-      <select id="links" size="7" aria-label="Arquivos .meshy encontrados"></select>
+      <div class="tabs" role="tablist" aria-label="Status download model">
+        <button id="tab-available" class="tab active" type="button" role="tab" aria-selected="true">
+          Belum di-download <span id="count-available" class="badge">0</span>
+        </button>
+        <button id="tab-downloaded" class="tab" type="button" role="tab" aria-selected="false">
+          Sudah di-download <span id="count-downloaded" class="badge">0</span>
+        </button>
+      </div>
 
-      <label for="format">Output format</label>
+      <div id="context-bar" class="context-bar">
+        <span id="context-label" class="context-label">Mode: Detail model aktif</span>
+        <button id="toggle-scope" class="context-toggle" type="button" hidden>Lihat semua (0)</button>
+      </div>
+
+      <div class="filter-bar" role="group" aria-label="Filter status rigging">
+        <button id="filter-all" class="filter-btn active" type="button" data-filter="all">Semua</button>
+        <button id="filter-rigged" class="filter-btn" type="button" data-filter="rigged">Rigged</button>
+        <button id="filter-unrigged" class="filter-btn" type="button" data-filter="unrigged">Belum rigging</button>
+      </div>
+
+      <div id="model-list" class="model-list" role="listbox" aria-label="Daftar file .meshy"></div>
+
+      <div id="downloaded-actions" class="sub-actions" hidden>
+        <button id="clear-history" class="link-btn" type="button">Bersihkan riwayat</button>
+      </div>
+
+      <label for="format">Format output</label>
       <select id="format">
         <option value="stl">STL (3D printing)</option>
         <option value="obj">OBJ (3D editors)</option>
-        <option value="glb">GLB (original decoded model)</option>
+        <option value="glb">GLB (model asli + rigging &amp; texture)</option>
       </select>
 
       <div class="row">
@@ -27,7 +51,7 @@
       </div>
 
       <progress id="progress" hidden></progress>
-      <p id="status">Ready.</p>
+      <p id="status">Siap.</p>
     </main>
 
     <iframe id="sandbox" src="sandbox.html" hidden></iframe>
